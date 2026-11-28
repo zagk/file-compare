@@ -1,4 +1,4 @@
-# 파일 비교 분석기 (file-compare) v0.1.0
+# 파일 비교 분석기 (file-compare) v1.0.0
 
 두 파일을 좌우 창에 끌어다 놓으면 **해시값과 내용을 한눈에 비교**해 주는 Windows 데스크톱 앱입니다.
 Rust + [egui/eframe](https://github.com/emilk/egui) 으로 만들었습니다.
@@ -54,7 +54,7 @@ cargo build --release
 ```
 
 빌드된 실행 파일은 `target\release\file-compare.exe` 입니다.
-Windows 창 제목과 앱 상단에 버전(`v0.1.0`)이 표시됩니다.
+Windows 창 제목과 앱 상단에 버전(`v1.0.0`)이 표시됩니다.
 
 ## 사용법
 
