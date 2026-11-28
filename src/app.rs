@@ -1494,43 +1494,97 @@ fn fmt_time(time: SystemTime) -> String {
     datetime.format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
-/// 한글 폰트 우선순위
+/// 한글 폰트 우선순위 (시스템에 설치된 폰트만 사용, 실행 파일에 포함하지 않음)
 ///
-/// 1. 나눔고딕코딩 (앱에 내장)
-/// 2. 나눔고딕 (앱에 내장)
-/// 3. 맑은 고딕 (Windows 시스템 폰트)
+/// 1. 나눔고딕코딩
+/// 2. 나눔고딕
+/// 3. 맑은 고딕
 fn install_fonts(ctx: &egui::Context) {
+    let Some((name, path)) = find_system_font() else {
+        return;
+    };
+    let Ok(bytes) = std::fs::read(path) else {
+        return;
+    };
+
     let mut fonts = FontDefinitions::default();
-    let mut priority: Vec<String> = Vec::new();
+    fonts
+        .font_data
+        .insert(name.clone(), FontData::from_owned(bytes));
 
-    fonts.font_data.insert(
-        "NanumGothicCoding".to_owned(),
-        FontData::from_static(include_bytes!(
-            "../assets/fonts/NanumGothicCoding-Regular.ttf"
-        )),
-    );
-    priority.push("NanumGothicCoding".to_owned());
-
-    fonts.font_data.insert(
-        "NanumGothic".to_owned(),
-        FontData::from_static(include_bytes!("../assets/fonts/NanumGothic-Regular.ttf")),
-    );
-    priority.push("NanumGothic".to_owned());
-
-    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\malgun.ttf") {
-        fonts
-            .font_data
-            .insert("MalgunGothic".to_owned(), FontData::from_owned(bytes));
-        priority.push("MalgunGothic".to_owned());
-    }
-
+    // 기본 라틴 폰트는 유지하고, 한글 글리프만 우선순위 폰트로 대체한다.
     for family in [FontFamily::Proportional, FontFamily::Monospace] {
         if let Some(list) = fonts.families.get_mut(&family) {
-            for name in priority.iter().rev() {
-                list.insert(0, name.clone());
-            }
+            list.push(name.clone());
         }
     }
 
     ctx.set_fonts(fonts);
+}
+
+fn find_system_font() -> Option<(String, PathBuf)> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(windir) = std::env::var_os("WINDIR") {
+        dirs.push(PathBuf::from(windir).join("Fonts"));
+    } else {
+        dirs.push(PathBuf::from(r"C:\Windows\Fonts"));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(local).join(r"Microsoft\Windows\Fonts"));
+    }
+
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(ext) = path.extension().and_then(|value| value.to_str()) else {
+                continue;
+            };
+            let ext = ext.to_ascii_lowercase();
+            if ext != "ttf" && ext != "otf" {
+                continue;
+            }
+            let Some(file_name) = path.file_name() else {
+                continue;
+            };
+            let file_name = file_name.to_string_lossy().to_ascii_lowercase();
+            // 굵은 폰트는 기본 본문용으로 적합하지 않으므로 건너뛴다.
+            if file_name.contains("bold") {
+                continue;
+            }
+            files.push((file_name, path));
+        }
+    }
+
+    let pick = |needle: &str, exclude: Option<&str>| -> Option<PathBuf> {
+        let mut matches: Vec<&(String, PathBuf)> = files
+            .iter()
+            .filter(|(file_name, _)| {
+                file_name.contains(needle) && exclude.map_or(true, |ex| !file_name.contains(ex))
+            })
+            .collect();
+        matches.sort_by(|a, b| a.0.cmp(&b.0));
+        matches.first().map(|entry| entry.1.clone())
+    };
+
+    if let Some(path) = pick("nanumgothiccoding", None) {
+        return Some(("NanumGothicCoding".to_owned(), path));
+    }
+    if let Some(path) = pick("nanumgothic", Some("coding")) {
+        return Some(("NanumGothic".to_owned(), path));
+    }
+    if let Some((_, path)) = files
+        .iter()
+        .find(|(file_name, _)| file_name == "malgun.ttf")
+    {
+        return Some(("MalgunGothic".to_owned(), path.clone()));
+    }
+    if let Some(path) = pick("malgun", Some("sl")) {
+        return Some(("MalgunGothic".to_owned(), path));
+    }
+
+    None
 }

@@ -1,4 +1,4 @@
-# 파일 비교 분석기 (file-compare) v1.0.0
+# 파일 비교 분석기 (file-compare) v1.0.1
 
 두 파일을 좌우 창에 끌어다 놓으면 **해시값과 내용을 한눈에 비교**해 주는 Windows 데스크톱 앱입니다.
 Rust + [egui/eframe](https://github.com/emilk/egui) 으로 만들었습니다.
@@ -29,15 +29,15 @@ Rust + [egui/eframe](https://github.com/emilk/egui) 으로 만들었습니다.
 
 ## 폰트
 
-한글 폰트는 아래 우선순위로 적용됩니다.
+한글 폰트는 **시스템에 설치된 폰트**를 아래 우선순위로 사용합니다.
+실행 파일에는 폰트를 포함하지 않아 용량이 늘어나지 않습니다.
 
-1. **나눔고딕코딩** — 앱에 내장 (`assets/fonts/NanumGothicCoding-Regular.ttf`)
-2. **나눔고딕** — 앱에 내장 (`assets/fonts/NanumGothic-Regular.ttf`)
-3. **맑은 고딕** — Windows 시스템 폰트 (`C:\Windows\Fonts\malgun.ttf`)
+1. **나눔고딕코딩** — 시스템에 설치되어 있을 때
+2. **나눔고딕** — 시스템에 설치되어 있을 때
+3. **맑은 고딕** — Windows 기본 폰트 (나눔 폰트가 없을 때 자동 사용)
 
-나눔 폰트는 [네이버 한글한글 아름답게](https://hangeul.naver.com/fonts/search?f=nanum)에서 배포하는
-오픈소스 폰트이며, SIL Open Font License 1.1로 배포됩니다.
-라이선스 전문은 `assets/fonts/OFL-NanumGothic.txt`, `assets/fonts/OFL-NanumGothicCoding.txt`에 포함되어 있습니다.
+나눔 폰트를 사용하려면 [네이버 한글한글 아름답게](https://hangeul.naver.com/fonts/search?f=nanum)에서
+내려받아 Windows에 설치하면 됩니다. 설치하지 않아도 맑은 고딕으로 정상 동작합니다.
 
 ## 실행
 
@@ -54,7 +54,7 @@ cargo build --release
 ```
 
 빌드된 실행 파일은 `target\release\file-compare.exe` 입니다.
-Windows 창 제목과 앱 상단에 버전(`v1.0.0`)이 표시됩니다.
+Windows 창 제목과 앱 상단에 버전(`v1.0.1`)이 표시됩니다.
 
 ## 사용법
 
@@ -70,8 +70,8 @@ Windows 창 제목과 앱 상단에 버전(`v1.0.0`)이 표시됩니다.
   (초과 시 바이트 비교로 자동 전환되거나 일부만 표시됩니다.)
 - hex 미리보기는 각 파일의 앞 512 KiB까지만 표시합니다.
 - 해시는 파일 전체를 읽어 계산하므로 아주 큰 파일은 시간이 걸릴 수 있습니다.
-- 나눔 폰트가 내장되어 있어 별도 폰트 설치 없이 동작합니다.
-  내장 폰트에 없는 일부 기호/이모지는 egui 기본 폰트로 대체됩니다.
+- 나눔 폰트가 설치되어 있지 않으면 Windows 기본 **맑은 고딕**으로 표시됩니다.
+  폰트는 실행 파일에 포함되지 않습니다.
 
 ## 기술 스택
 
@@ -82,7 +82,7 @@ Windows 창 제목과 앱 상단에 버전(`v1.0.0`)이 표시됩니다.
 | Diff | `similar` |
 | 파일 대화상자 | `rfd` |
 | 시간 표시 | `chrono` |
-| 한글 폰트 | 나눔고딕코딩 · 나눔고딕 (내장, OFL) |
+| 한글 폰트 | 나눔고딕코딩 · 나눔고딕 · 맑은 고딕 (시스템 폰트) |
 
 ## 프로젝트 구조
 
@@ -92,7 +92,6 @@ src/
   app.rs       UI, 드래그 앤 드롭, 상태 관리, diff 렌더링
   hashing.rs   CRC32/MD5/SHA 계열 해시 계산 (백그라운드 스레드)
   diff.rs      텍스트 라인 diff / 바이트 diff 모델 (단위 테스트 포함)
-assets/fonts/  내장 나눔 폰트 및 OFL 라이선스
 docs/          README 미리보기 이미지
 ```
 
