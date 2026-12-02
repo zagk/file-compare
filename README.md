@@ -1,4 +1,4 @@
-# 파일 비교 분석기 (file-compare) v1.1.0
+# 파일 비교 분석기 (file-compare) v1.1.1
 
 두 파일을 좌우 창에 끌어다 놓으면 **해시값과 내용을 한눈에 비교**해 주는 Windows 데스크톱 앱입니다.
 Rust + [egui/eframe](https://github.com/emilk/egui) 으로 만들었습니다.
@@ -20,8 +20,8 @@ Rust + [egui/eframe](https://github.com/emilk/egui) 으로 만들었습니다.
   - 원본 라인 번호 표시, 차이 라인에 마우스를 올리면 전체 내용 표시
   - `차이만 보기` 토글
   - CRLF/LF, 파일 끝 개행 차이 경고
-- **SMI 자막 지원**: `.smi` 파일은 CP949(EUC-KR) · UTF-16 · UTF-8 인코딩을 자동 감지해
-  텍스트로 비교합니다. (예: `<SYNC Start=...>` 자막 파일)
+- **SMI/SRT 자막 지원**: `.smi`, `.srt` 등 자막 파일은 CP949(EUC-KR) · Windows-1252 · UTF-16 · UTF-8
+  인코딩을 자동 감지해 텍스트로 비교합니다. (예: `<SYNC Start=...>` SMI, 타임코드 SRT)
 - **바이너리 비교**: 16바이트 단위 hex diff
   - 다른 바이트를 형광색으로 표시
   - 첫 번째 차이 오프셋, 미리보기 구간 차이 바이트 수 표시
@@ -56,7 +56,7 @@ cargo build --release
 ```
 
 빌드된 실행 파일은 `target\release\file-compare.exe` 입니다.
-Windows 창 제목과 앱 상단에 버전(`v1.1.0`)이 표시됩니다.
+Windows 창 제목과 앱 상단에 버전(`v1.1.1`)이 표시됩니다.
 
 ## 사용법
 
@@ -68,8 +68,8 @@ Windows 창 제목과 앱 상단에 버전(`v1.1.0`)이 표시됩니다.
 
 ## 제한 사항
 
-- 텍스트 diff는 UTF-8 텍스트와 `.smi`(CP949/UTF-16) 파일을 지원하며,
-  8 MiB 이하, 최대 60,000행까지 표시합니다.
+- 텍스트 diff는 UTF-8 텍스트와 자막 파일(`.smi`, `.srt`, `.ass`, `.ssa`, `.vtt`, `.sub`,
+  CP949/Windows-1252/UTF-16)을 지원하며, 8 MiB 이하, 최대 60,000행까지 표시합니다.
   (초과 시 바이트 비교로 자동 전환되거나 일부만 표시됩니다.)
 - hex 미리보기는 각 파일의 앞 512 KiB까지만 표시합니다.
 - 해시는 파일 전체를 읽어 계산하므로 아주 큰 파일은 시간이 걸릴 수 있습니다.
@@ -85,7 +85,7 @@ Windows 창 제목과 앱 상단에 버전(`v1.1.0`)이 표시됩니다.
 | Diff | `similar` |
 | 파일 대화상자 | `rfd` |
 | 시간 표시 | `chrono` |
-| 문자 인코딩 | `encoding_rs` (SMI CP949/UTF-16) |
+| 문자 인코딩 | `encoding_rs`, `chardetng` (자막 인코딩 자동 감지) |
 | 아이콘 | `image`, `winres` |
 | 한글 폰트 | 나눔고딕코딩 · 나눔고딕 · 맑은 고딕 (시스템 폰트) |
 
@@ -110,4 +110,4 @@ cargo test
 ```
 
 해시 알려진 값, 텍스트 diff(변경/추가/삭제, CRLF 무시), 바이트 diff,
-SMI 인코딩(CP949/UTF-16) 디코딩을 검증합니다.
+자막 인코딩(CP949/Windows-1252/UTF-16) 디코딩을 검증합니다.

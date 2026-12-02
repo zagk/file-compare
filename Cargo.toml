@@ -1,6 +1,6 @@
 [package]
 name = "file-compare"
-version = "1.1.0"
+version = "1.1.1"
 edition = "2021"
 description = "Drag & drop file comparison analyzer (hashes + visual diff)"
 repository = "https://github.com/zagk/file-compare"
@@ -18,6 +18,7 @@ hex = "0.4"
 rfd = "0.14"
 chrono = "0.4"
 encoding_rs = "0.8"
+chardetng = "0.1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 raw-window-handle = "0.6"
 

@@ -10,13 +10,14 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use chardetng::EncodingDetector;
 use eframe::egui;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
     Align, Align2, Color32, FontData, FontDefinitions, FontFamily, FontId, Frame, Layout, Pos2,
     Rect, RichText, Sense, Stroke, Ui, Vec2,
 };
-use encoding_rs::EUC_KR;
+use encoding_rs::{EUC_KR, WINDOWS_1252};
 
 use crate::diff::{self, ByteCompare, RowKind, TextCompare};
 use crate::hashing::{self, Algo, Hashes};
@@ -1525,12 +1526,17 @@ fn read_text_limited(path: &Path, size: u64) -> (Option<Arc<str>>, Option<String
         Err(err) => return (None, Some(format!("파일을 읽을 수 없습니다: {err}"))),
     };
 
-    let is_smi = path
+    let is_subtitle = path
         .extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("smi"));
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "smi" | "srt" | "ass" | "ssa" | "vtt" | "sub"
+            )
+        });
 
-    match decode_text(&bytes, is_smi) {
+    match decode_text(&bytes, is_subtitle) {
         Ok(text) => (Some(Arc::from(text)), None),
         Err(note) => (None, Some(note)),
     }
@@ -1538,9 +1544,9 @@ fn read_text_limited(path: &Path, size: u64) -> (Option<Arc<str>>, Option<String
 
 /// 텍스트 디코딩.
 ///
-/// `.smi` 자막 파일은 CP949(EUC-KR)나 UTF-16으로 저장된 경우가 많아
+/// SMI/SRT 자막 파일은 CP949(EUC-KR), Windows-1252, UTF-16으로 저장된 경우가 많아
 /// UTF-8이 아니어도 해당 인코딩을 추가로 시도한다.
-fn decode_text(bytes: &[u8], is_smi: bool) -> Result<String, String> {
+fn decode_text(bytes: &[u8], allow_legacy: bool) -> Result<String, String> {
     if bytes.is_empty() {
         return Ok(String::new());
     }
@@ -1565,7 +1571,7 @@ fn decode_text(bytes: &[u8], is_smi: bool) -> Result<String, String> {
         }
     }
 
-    if !is_smi {
+    if !allow_legacy {
         return Err(if has_nul {
             "바이너리 데이터(NUL 포함)".to_owned()
         } else {
@@ -1605,13 +1611,59 @@ fn decode_text(bytes: &[u8], is_smi: bool) -> Result<String, String> {
         }
     }
 
-    // 한국 SMI 자막에서 흔한 CP949(EUC-KR)
-    let (decoded, had_errors) = EUC_KR.decode_without_bom_handling(bytes);
-    if !had_errors && looks_like_text(&decoded) {
-        return Ok(decoded.into_owned());
+    // 자막 파일의 레거시 인코딩 자동 감지
+    // - 한국 SMI/SRT: CP949(EUC-KR)
+    // - 영문 SRT의 스마트 따옴표 등: Windows-1252
+    let high_bytes = bytes.iter().filter(|&&byte| byte >= 0x80).count();
+    let high_ratio = high_bytes as f32 / bytes.len() as f32;
+
+    let mut detector = EncodingDetector::new();
+    detector.feed(bytes, true);
+    let guessed = detector.guess(None, false);
+
+    let euc_text = decode_clean(EUC_KR, bytes);
+    let win_text = decode_clean(WINDOWS_1252, bytes);
+
+    let chosen = if guessed == EUC_KR {
+        euc_text.or(win_text)
+    } else if high_ratio >= 0.02 {
+        // 비ASCII 바이트가 많으면 한글 자막일 가능성이 높다.
+        // CP949와 Windows-1252를 모두 시도해 한글 음절이 많은 쪽을 고른다.
+        match (euc_text, win_text) {
+            (Some(euc), Some(win)) => {
+                if count_hangul(&euc) > count_hangul(&win) {
+                    Some(euc)
+                } else {
+                    Some(win)
+                }
+            }
+            (euc, win) => euc.or(win),
+        }
+    } else {
+        // 거의 ASCII인 영문 자막은 Windows-1252가 안전하다.
+        win_text.or(euc_text)
+    };
+
+    if let Some(text) = chosen {
+        return Ok(text);
     }
 
-    Err("SMI 파일을 UTF-8/CP949/UTF-16으로 해석할 수 없습니다.".to_owned())
+    Err("자막 파일을 UTF-8/CP949/Windows-1252/UTF-16으로 해석할 수 없습니다.".to_owned())
+}
+
+fn decode_clean(encoding: &'static encoding_rs::Encoding, bytes: &[u8]) -> Option<String> {
+    let (decoded, had_errors) = encoding.decode_without_bom_handling(bytes);
+    if !had_errors && looks_like_text(&decoded) {
+        Some(decoded.into_owned())
+    } else {
+        None
+    }
+}
+
+fn count_hangul(text: &str) -> usize {
+    text.chars()
+        .filter(|ch| ('\u{AC00}'..='\u{D7A3}').contains(ch))
+        .count()
 }
 
 fn decode_utf16(bytes: &[u8], little_endian: bool) -> Result<String, String> {
@@ -1798,5 +1850,33 @@ mod tests {
     #[test]
     fn binary_is_not_text() {
         assert!(decode_text(&[0x00, 0x01, 0x02, 0x03], false).is_err());
+    }
+
+    #[test]
+    fn decodes_windows1252_srt() {
+        // 실제 영문 SRT처럼 대부분 ASCII이고 스마트 따옴표(0x92)가 섞인 경우
+        let mut bytes = Vec::new();
+        for _ in 0..8 {
+            bytes.extend_from_slice(
+                b"00:00:01,000 --> 00:00:02,000\r\nHello world, this is a subtitle line.\r\n",
+            );
+        }
+        bytes.extend_from_slice(b"Don\x92t stop\r\n");
+        let text = decode_text(&bytes, true).unwrap();
+        assert!(text.contains("Don’t"), "{text}");
+    }
+
+    #[test]
+    fn decodes_cp949_srt() {
+        let mut bytes = b"1\r\n00:00:01,000 --> 00:00:02,000\r\n".to_vec();
+        bytes.extend_from_slice(&[0xC7, 0xD1, 0xB1, 0xDB]);
+        bytes.extend_from_slice(b"\r\n");
+        let text = decode_text(&bytes, true).unwrap();
+        assert!(text.contains("한글"), "{text}");
+    }
+
+    #[test]
+    fn non_subtitle_windows1252_is_binary() {
+        assert!(decode_text(b"Don\x92t", false).is_err());
     }
 }
