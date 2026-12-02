@@ -16,6 +16,7 @@ use egui::{
     Align, Align2, Color32, FontData, FontDefinitions, FontFamily, FontId, Frame, Layout, Pos2,
     Rect, RichText, Sense, Stroke, Ui, Vec2,
 };
+use encoding_rs::EUC_KR;
 
 use crate::diff::{self, ByteCompare, RowKind, TextCompare};
 use crate::hashing::{self, Algo, Hashes};
@@ -458,7 +459,7 @@ impl CompareApp {
         }
     }
 
-    fn handle_input(&mut self, ctx: &egui::Context) {
+    fn handle_input(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let (dropped, pointer, dragging) = ctx.input(|i| {
             (
                 i.raw.dropped_files.clone(),
@@ -467,7 +468,13 @@ impl CompareApp {
             )
         });
 
-        if let Some(pos) = pointer {
+        // OLE 드래그 중에는 egui가 마우스 좌표를 갱신하지 못하는 경우가 있어
+        // OS 커서 위치를 직접 읽어 좌/우 패널을 판정한다.
+        if dragging || !dropped.is_empty() {
+            if let Some(pos) = os_cursor_in_window(ctx, frame) {
+                self.pointer = Some(pos);
+            }
+        } else if let Some(pos) = pointer {
             self.pointer = Some(pos);
         }
 
@@ -476,6 +483,11 @@ impl CompareApp {
         } else {
             None
         };
+
+        if dragging {
+            // 드래그 중에는 커서 위치를 주기적으로 다시 읽어 하이라이트를 갱신한다.
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
 
         if dropped.is_empty() {
             return;
@@ -813,8 +825,8 @@ impl CompareApp {
 }
 
 impl eframe::App for CompareApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.handle_input(ctx);
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.handle_input(ctx, frame);
         self.poll_workers(ctx);
         self.ensure_compare(ctx);
 
@@ -823,6 +835,62 @@ impl eframe::App for CompareApp {
         egui::CentralPanel::default().show(ctx, |ui| {
             self.compare_panel(ui);
         });
+    }
+}
+
+// -------------------------------------------------------------------- OS 커서
+
+/// OLE 드래그 앤 드롭 중에도 실제 마우스 위치를 얻기 위해
+/// Win32 `GetCursorPos` + `ScreenToClient`를 사용한다.
+fn os_cursor_in_window(ctx: &egui::Context, frame: &eframe::Frame) -> Option<Pos2> {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+        #[repr(C)]
+        struct Point {
+            x: i32,
+            y: i32,
+        }
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetCursorPos(point: *mut Point) -> i32;
+            fn ScreenToClient(hwnd: *mut core::ffi::c_void, point: *mut Point) -> i32;
+        }
+
+        let mut point = Point { x: 0, y: 0 };
+        unsafe {
+            if GetCursorPos(&mut point) == 0 {
+                return None;
+            }
+        }
+
+        let scale = ctx.pixels_per_point();
+
+        if let Ok(handle) = frame.window_handle() {
+            if let RawWindowHandle::Win32(win32) = handle.as_raw() {
+                unsafe {
+                    if ScreenToClient(win32.hwnd.get() as *mut core::ffi::c_void, &mut point) != 0 {
+                        return Some(Pos2::new(point.x as f32 / scale, point.y as f32 / scale));
+                    }
+                }
+            }
+        }
+
+        // 창 핸들을 얻지 못한 경우 모니터 좌표 기반으로 보정한다.
+        if let Some(client) = ctx.input(|i| i.viewport().inner_rect) {
+            let screen = Pos2::new(point.x as f32 / scale, point.y as f32 / scale);
+            return Some(Pos2::new(screen.x - client.min.x, screen.y - client.min.y));
+        }
+
+        None
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (ctx, frame);
+        None
     }
 }
 
@@ -1452,25 +1520,139 @@ fn read_text_limited(path: &Path, size: u64) -> (Option<Arc<str>>, Option<String
         );
     }
 
-    let mut bytes = match std::fs::read(path) {
+    let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(err) => return (None, Some(format!("파일을 읽을 수 없습니다: {err}"))),
     };
 
-    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        bytes.drain(..3);
+    let is_smi = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("smi"));
+
+    match decode_text(&bytes, is_smi) {
+        Ok(text) => (Some(Arc::from(text)), None),
+        Err(note) => (None, Some(note)),
     }
-    if bytes.iter().take(8192).any(|&b| b == 0) {
-        return (None, Some("바이너리 데이터(NUL 포함)".to_owned()));
+}
+
+/// 텍스트 디코딩.
+///
+/// `.smi` 자막 파일은 CP949(EUC-KR)나 UTF-16으로 저장된 경우가 많아
+/// UTF-8이 아니어도 해당 인코딩을 추가로 시도한다.
+fn decode_text(bytes: &[u8], is_smi: bool) -> Result<String, String> {
+    if bytes.is_empty() {
+        return Ok(String::new());
     }
 
-    match String::from_utf8(bytes) {
-        Ok(text) => (Some(Arc::from(text)), None),
-        Err(_) => (
-            None,
-            Some("UTF-8 텍스트가 아니어서 바이트 비교로 표시합니다.".to_owned()),
-        ),
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return std::str::from_utf8(rest)
+            .map(str::to_owned)
+            .map_err(|_| "UTF-8 텍스트가 아닙니다.".to_owned());
     }
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return decode_utf16(rest, true);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        return decode_utf16(rest, false);
+    }
+
+    let has_nul = bytes.iter().take(8192).any(|&byte| byte == 0);
+
+    if !has_nul {
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            return Ok(text.to_owned());
+        }
+    }
+
+    if !is_smi {
+        return Err(if has_nul {
+            "바이너리 데이터(NUL 포함)".to_owned()
+        } else {
+            "UTF-8 텍스트가 아니어서 바이트 비교로 표시합니다.".to_owned()
+        });
+    }
+
+    if has_nul {
+        // BOM 없는 UTF-16 추정.
+        // SMI는 ASCII 태그가 많아 NUL 바이트 위치로 엔디언을 판별할 수 있다.
+        let sample_len = bytes.len().min(4096) & !1;
+        if sample_len > 0 {
+            let even_nuls = bytes[..sample_len]
+                .iter()
+                .step_by(2)
+                .filter(|&&byte| byte == 0)
+                .count();
+            let odd_nuls = bytes[..sample_len]
+                .iter()
+                .skip(1)
+                .step_by(2)
+                .filter(|&&byte| byte == 0)
+                .count();
+            if odd_nuls > even_nuls {
+                if let Ok(text) = decode_utf16(bytes, true) {
+                    if looks_like_text(&text) {
+                        return Ok(text);
+                    }
+                }
+            } else if even_nuls > odd_nuls {
+                if let Ok(text) = decode_utf16(bytes, false) {
+                    if looks_like_text(&text) {
+                        return Ok(text);
+                    }
+                }
+            }
+        }
+    }
+
+    // 한국 SMI 자막에서 흔한 CP949(EUC-KR)
+    let (decoded, had_errors) = EUC_KR.decode_without_bom_handling(bytes);
+    if !had_errors && looks_like_text(&decoded) {
+        return Ok(decoded.into_owned());
+    }
+
+    Err("SMI 파일을 UTF-8/CP949/UTF-16으로 해석할 수 없습니다.".to_owned())
+}
+
+fn decode_utf16(bytes: &[u8], little_endian: bool) -> Result<String, String> {
+    if bytes.len() % 2 != 0 {
+        return Err("UTF-16 데이터 길이가 올바르지 않습니다.".to_owned());
+    }
+    let units: Vec<u16> = if little_endian {
+        bytes
+            .chunks_exact(2)
+            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+            .collect()
+    } else {
+        bytes
+            .chunks_exact(2)
+            .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]))
+            .collect()
+    };
+    let text =
+        String::from_utf16(&units).map_err(|_| "UTF-16 텍스트를 해석할 수 없습니다.".to_owned())?;
+    if text.contains('\0') {
+        return Err("UTF-16 텍스트에 NUL 문자가 있습니다.".to_owned());
+    }
+    Ok(text)
+}
+
+fn looks_like_text(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let mut total = 0usize;
+    let mut controls = 0usize;
+    for ch in text.chars().take(8192) {
+        total += 1;
+        if ch == '\0' {
+            return false;
+        }
+        if ch.is_control() && !matches!(ch, '\n' | '\r' | '\t') {
+            controls += 1;
+        }
+    }
+    controls * 20 <= total
 }
 
 // -------------------------------------------------------------------- 포맷/폰트
@@ -1587,4 +1769,34 @@ fn find_system_font() -> Option<(String, PathBuf)> {
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_text;
+
+    #[test]
+    fn decodes_cp949_smi() {
+        // '한글' (CP949/EUC-KR)
+        let text = decode_text(&[0xC7, 0xD1, 0xB1, 0xDB], true).unwrap();
+        assert_eq!(text, "한글");
+    }
+
+    #[test]
+    fn decodes_utf16le_bom_smi() {
+        // BOM + '한글' (UTF-16LE)
+        let bytes = [0xFF, 0xFE, 0x5C, 0xD5, 0x00, 0xAE];
+        assert_eq!(decode_text(&bytes, true).unwrap(), "한글");
+    }
+
+    #[test]
+    fn decodes_utf8_smi() {
+        let text = decode_text("<SYNC Start=1000><P Class=KRCC>안녕".as_bytes(), true).unwrap();
+        assert!(text.contains("안녕"));
+    }
+
+    #[test]
+    fn binary_is_not_text() {
+        assert!(decode_text(&[0x00, 0x01, 0x02, 0x03], false).is_err());
+    }
 }
